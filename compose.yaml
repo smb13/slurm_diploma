@@ -1,0 +1,67 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: mattermost
+      POSTGRES_USER: mattermost
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U mattermost -d mattermost"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+
+  mattermost:
+    image: mattermost/mattermost-team-edition:11.7.0
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8065:8065"
+    environment:
+      MM_SERVICESETTINGS_SITEURL: http://localhost:8065
+      MM_SERVICESETTINGS_ENABLEBOTACCOUNTCREATION: "true"
+      MM_SERVICESETTINGS_ENABLEUSERACCESSTOKENS: "true"
+      MM_TEAMSETTINGS_ENABLEOPENSERVER: "false"
+      MM_TEAMSETTINGS_ENABLEUSERCREATION: "true"
+      MM_EMAILSETTINGS_ENABLESIGNUPWITHEMAIL: "true"
+      MM_EMAILSETTINGS_REQUIREEMAILVERIFICATION: "false"
+      MM_PLUGINSETTINGS_ENABLE: "false"
+      MM_SQLSETTINGS_DRIVERNAME: postgres
+      MM_SQLSETTINGS_DATASOURCE: "postgres://mattermost:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/mattermost?sslmode=disable"
+    volumes:
+      - mattermost-config:/mattermost/config
+      - mattermost-data:/mattermost/data
+      - mattermost-plugins:/mattermost/plugins
+      - mattermost-client-plugins:/mattermost/client/plugins
+
+  app:
+    build:
+      context: .
+      dockerfile: app/mattermost/Dockerfile
+    depends_on:
+      mattermost:
+        condition: service_started
+    environment:
+      MM_HOST: mattermost
+      MM_SCHEME: http
+      MM_PORT: "8065"
+      MM_ADMIN_USERNAME: ${MM_ADMIN_USERNAME:-admin}
+      MM_ADMIN_EMAIL: ${MM_ADMIN_EMAIL:-admin@example.org}
+      MM_ADMIN_PASSWORD: ${MM_ADMIN_PASSWORD:?Set MM_ADMIN_PASSWORD in .env}
+      MM_BOT_USERNAME: ${MM_BOT_USERNAME:-diploma-bot}
+      MM_BOT_TOKEN_FILE: /run/app-secrets/mattermost-bot-token
+    volumes:
+      - app-secrets:/run/app-secrets
+
+volumes:
+  postgres-data:
+  mattermost-config:
+  mattermost-data:
+  mattermost-plugins:
+  mattermost-client-plugins:
+  app-secrets:

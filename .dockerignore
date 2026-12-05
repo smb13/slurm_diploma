@@ -1,0 +1,7 @@
+**
+!pyproject.toml
+!uv.lock
+!app/
+!app/**/
+!app/**/*.py
+!app/mattermost/Dockerfile

@@ -1,0 +1,12 @@
+[project]
+name = "slurm-diploma"
+version = "0.1.0"
+requires-python = ">=3.13"
+dependencies = [
+    "mattermostdriver==7.3.2",
+    "python-dotenv>=1.2,<2",
+    "requests>=2.25",
+]
+
+[tool.uv]
+package = false
