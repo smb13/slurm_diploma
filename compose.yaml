@@ -50,13 +50,10 @@ services:
       MM_HOST: mattermost
       MM_SCHEME: http
       MM_PORT: "8065"
-      MM_ADMIN_USERNAME: ${MM_ADMIN_USERNAME:-admin}
-      MM_ADMIN_EMAIL: ${MM_ADMIN_EMAIL:-admin@example.org}
-      MM_ADMIN_PASSWORD: ${MM_ADMIN_PASSWORD:?Set MM_ADMIN_PASSWORD in .env}
-      MM_BOT_USERNAME: ${MM_BOT_USERNAME:-diploma-bot}
       MM_BOT_TOKEN_FILE: /run/app-secrets/mattermost-bot-token
     volumes:
       - app-secrets:/run/app-secrets
+    env_file: .env
 
 volumes:
   postgres-data:
