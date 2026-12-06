@@ -37,6 +37,24 @@ def get_bot_id(driver, username):
     return user["id"]
 
 
+def ensure_regular_user(driver, username, email, password):
+    try:
+        user = driver.users.get_user_by_username(username)
+    except ResourceNotFound:
+        driver.users.create_user({
+            "username": username,
+            "email": email,
+            "password": password,
+            "roles": "system_user",
+        })
+        return
+
+    if user.get("is_bot") or user.get("delete_at") or user["roles"].split() != ["system_user"]:
+        raise RuntimeError(f"Account {username} is not an active regular user")
+    if user["email"].casefold() != email.casefold():
+        raise RuntimeError(f"Account {username} has a different email than MM_{username.upper()}_EMAIL")
+
+
 def get_bot_token(driver, connection, bot_id, token_file):
     token_file.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
     try:
@@ -74,8 +92,16 @@ def get_bot_token(driver, connection, bot_id, token_file):
 
 
 def initialize_mattermost(settings: Settings) -> str:
-    if settings.admin_username.casefold() == settings.bot_username.casefold():
-        raise ValueError("Administrator and bot must have different usernames")
+    regular_users = (
+        ("customer", settings.customer_email, settings.customer_password),
+        ("support", settings.support_email, settings.support_password),
+    )
+    usernames = (settings.admin_username, settings.bot_username, *(name for name, _, _ in regular_users))
+    if len({name.casefold() for name in usernames}) != len(usernames):
+        raise ValueError("Mattermost accounts must have different usernames")
+    emails = (settings.admin_email, settings.customer_email, settings.support_email)
+    if len({email.casefold() for email in emails}) != len(emails):
+        raise ValueError("Administrator, customer, and support must have different emails")
 
     connection = settings.mattermost_connection
     driver = Driver({
@@ -99,10 +125,12 @@ def initialize_mattermost(settings: Settings) -> str:
     try:
         if "system_admin" not in admin["roles"].split():
             raise RuntimeError(f"Account {settings.admin_username} is not a system administrator")
+        for username, email, password in regular_users:
+            ensure_regular_user(driver, username, email, password)
         bot_id = get_bot_id(driver, settings.bot_username)
         token = get_bot_token(driver, connection, bot_id, settings.bot_token_file)
     finally:
         driver.logout()
 
-    print(f"Mattermost accounts ready: {settings.admin_username} and {settings.bot_username}")
+    print(f"Mattermost accounts ready: {', '.join(usernames)}")
     return token

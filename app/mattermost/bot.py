@@ -10,11 +10,12 @@ from websockets.exceptions import ConnectionClosed, WebSocketException
 from websockets.sync.client import connect
 
 from app.core.settings import Settings
+from app.mattermost.commands import command_reply
 
 logger = logging.getLogger(__name__)
 
 
-def reply_to_post(driver, event, bot_id, mention):
+def reply_to_post(driver, event, bot_id, mention, base_url, token):
     if event.get("event") != "posted":
         return
 
@@ -27,10 +28,20 @@ def reply_to_post(driver, event, bot_id, mention):
 
     thread_id = post.get("root_id") or post["id"]
     try:
+        message = command_reply(
+            mention.sub("", post["message"], count=1), post.get("file_ids") or [], base_url, token,
+        )
+    except ValueError as error:
+        message = str(error)
+    except (OSError, RequestException, RuntimeError, ExceptionGroup):
+        logger.exception("Could not run Kaneo command for Mattermost post %s", post["id"])
+        message = "Ошибка при обращении к Kaneo. Если операция изменяла задачу, проверьте её перед повтором."
+
+    try:
         driver.posts.create_post({
             "channel_id": post["channel_id"],
             "root_id": thread_id,
-            "message": f"Я слушаю. ID ветки: `{thread_id}`.",
+            "message": message,
         })
     except (HTTPError, RequestException) as error:
         logger.warning("Could not reply to Mattermost post %s: %s", post["id"], error)
@@ -53,7 +64,7 @@ def run_bot(settings: Settings, token: str):
                     event = json.loads(message)
                     if event.get("event") == "hello":
                         logger.info("Mattermost bot @%s is listening", bot["username"])
-                    reply_to_post(driver, event, bot["id"], mention)
+                    reply_to_post(driver, event, bot["id"], mention, settings.mattermost_url, token)
         except (ConnectionClosed, OSError) as error:
             logger.warning("Mattermost WebSocket disconnected: %s", error)
         except WebSocketException as error:

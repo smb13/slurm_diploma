@@ -15,27 +15,43 @@ MCP_EMAIL = "kaneo-mcp@example.org"
 KEY_FILE = Path("/run/kaneo-secrets/mcp-api-key")
 
 
-def request(client, path, *, body=None, headers=None, allow_unauthorized=False):
+def request(client, path, *, body=None, method=None, headers=None, allow_unauthorized=False):
     request_headers = {"Accept": "application/json", "Origin": ORIGIN, **(headers or {})}
     data = None
     if body is not None:
         request_headers["Content-Type"] = "application/json"
         data = json.dumps(body).encode()
 
+    method = method or ("POST" if body is not None else "GET")
     try:
-        http_request = Request(API + path, data=data, headers=request_headers)
+        http_request = Request(API + path, data=data, headers=request_headers, method=method)
         with client.open(http_request, timeout=15) as response:
             return json.load(response)
     except HTTPError as error:
         if allow_unauthorized and error.code == 401:
             return None
-        method = "POST" if body is not None else "GET"
         raise RuntimeError(f"Kaneo {method} {path} returned HTTP {error.code}") from None
 
 
 def workspace_for(client, headers=None):
     workspaces = request(client, "/workspace", headers=headers, allow_unauthorized=True)
     return next((item for item in workspaces or [] if item["slug"] == WORKSPACE), None)
+
+
+def setup_workflow(admin, project_id):
+    columns = request(admin, f"/column/{project_id}")
+    names = {column["name"].casefold() for column in columns}
+    for slug, default_name, target_name in (
+        ("in-review", "In Review", "Preview"),
+        ("done", "Done", "Closed"),
+    ):
+        if target_name.casefold() in names:
+            continue
+        column = next(
+            (item for item in columns if item["slug"] == slug and item["name"] == default_name), None
+        )
+        if column is not None:
+            request(admin, f"/column/{column['id']}", method="PUT", body={"name": target_name})
 
 
 def setup():
@@ -57,10 +73,12 @@ def setup():
         })
     workspace_id = workspace["id"]
     projects = request(admin, f"/project?workspaceId={workspace_id}")
-    if not any(project["slug"].lower() == "dip" for project in projects):
-        request(admin, "/project", body={
+    project = next((item for item in projects if item["slug"].lower() == "dip"), None)
+    if project is None:
+        project = request(admin, "/project", body={
             "name": "Diploma", "workspaceId": workspace_id, "icon": "folder", "slug": "DIP",
         })
+    setup_workflow(admin, project["id"])
 
     session = request(member, "/auth/sign-in/email", body=member_credentials, allow_unauthorized=True)
     if session is None or workspace_for(member) is None:

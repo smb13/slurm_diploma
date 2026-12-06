@@ -17,6 +17,10 @@ class Settings:
     admin_password: str = field(repr=False)
     bot_username: str
     bot_token_file: Path
+    customer_email: str
+    customer_password: str = field(repr=False)
+    support_email: str
+    support_password: str = field(repr=False)
 
     @property
     def mattermost_connection(self):
@@ -27,12 +31,26 @@ class Settings:
             "request_timeout": 5,
         }
 
+    @property
+    def mattermost_url(self):
+        return f"{self.mattermost_scheme}://{self.mattermost_host}:{self.mattermost_port}"
+
     @classmethod
     def from_env(cls):
         load_dotenv(PROJECT_ROOT / ".env")
         password = os.environ.get("MM_ADMIN_PASSWORD")
         if not password:
             raise ValueError("Set MM_ADMIN_PASSWORD in .env or in the environment")
+
+        customer_email = os.environ.get("MM_CUSTOMER_EMAIL", "").strip()
+        customer_password = os.environ.get("MM_CUSTOMER_PASSWORD")
+        if not customer_email or not customer_password:
+            raise ValueError("Set MM_CUSTOMER_EMAIL and MM_CUSTOMER_PASSWORD in .env or in the environment")
+
+        support_email = os.environ.get("MM_SUPPORT_EMAIL", "").strip()
+        support_password = os.environ.get("MM_SUPPORT_PASSWORD")
+        if not support_email or not support_password:
+            raise ValueError("Set MM_SUPPORT_EMAIL and MM_SUPPORT_PASSWORD in .env or in the environment")
 
         token_file = Path(os.environ.get("MM_BOT_TOKEN_FILE", ".secrets/mattermost-bot-token"))
         return cls(
@@ -44,4 +62,8 @@ class Settings:
             admin_password=password,
             bot_username=os.environ.get("MM_BOT_USERNAME", "diploma-bot"),
             bot_token_file=PROJECT_ROOT / token_file,
+            customer_email=customer_email,
+            customer_password=customer_password,
+            support_email=support_email,
+            support_password=support_password,
         )

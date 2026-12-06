@@ -26,13 +26,18 @@ services:
     depends_on:
       mattermost:
         condition: service_started
+      kaneo-init:
+        condition: service_completed_successfully
     environment:
       MM_HOST: mattermost
       MM_SCHEME: http
       MM_PORT: "8065"
       MM_BOT_TOKEN_FILE: /run/app-secrets/mattermost-bot-token
+      KANEO_URL: http://kaneo:5173
+      KANEO_MCP_KEY_FILE: /run/kaneo-secrets/mcp-api-key
     volumes:
       - app-secrets:/run/app-secrets
+      - kaneo-secrets:/run/kaneo-secrets:ro
     env_file: .env
 
   kaneo-db-setup:
@@ -59,12 +64,31 @@ services:
     volumes:
       - ./deploy/kaneo/database.sql:/setup.sql:ro
 
+  kaneo-storage:
+    image: chrislusf/seaweedfs:4.54
+    restart: unless-stopped
+    command: ["mini", "-dir=/data"]
+    environment:
+      AWS_ACCESS_KEY_ID: kaneo
+      AWS_SECRET_ACCESS_KEY: ${KANEO_STORAGE_SECRET:?Set KANEO_STORAGE_SECRET in .env}
+      S3_BUCKET: kaneo
+    volumes:
+      - kaneo-storage-data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:9333/cluster/status"]
+      interval: 5s
+      timeout: 3s
+      start_period: 30s
+      retries: 12
+
   kaneo:
     image: ghcr.io/usekaneo/kaneo:2.50.0
     restart: unless-stopped
     depends_on:
       kaneo-db-setup:
         condition: service_completed_successfully
+      kaneo-storage:
+        condition: service_healthy
     environment:
       POSTGRES_HOST: postgres
       POSTGRES_DB: kaneo
@@ -74,6 +98,10 @@ services:
       KANEO_CLIENT_URL: http://localhost:5173
       DISABLE_WORKSPACE_CREATION: "true"
       DISABLE_REGISTRATION: "true"
+      S3_ENDPOINT: http://kaneo-storage:8333
+      S3_BUCKET: kaneo
+      S3_ACCESS_KEY_ID: kaneo
+      S3_SECRET_ACCESS_KEY: ${KANEO_STORAGE_SECRET:?Set KANEO_STORAGE_SECRET in .env}
     ports:
       - "127.0.0.1:5173:5173"
     healthcheck:
@@ -104,3 +132,4 @@ volumes:
   mattermost-client-plugins:
   app-secrets:
   kaneo-secrets:
+  kaneo-storage-data:
