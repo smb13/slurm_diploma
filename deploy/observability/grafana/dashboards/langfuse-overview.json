@@ -1,0 +1,148 @@
+{
+  "annotations": {
+    "list": []
+  },
+  "editable": true,
+  "graphTooltip": 0,
+  "title": "Slurm Diploma — Langfuse",
+  "uid": "langfuse-overview",
+  "tags": [
+    "langfuse",
+    "slurm-diploma"
+  ],
+  "timezone": "utc",
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "refresh": "30s",
+  "schemaVersion": 39,
+  "version": 1,
+  "templating": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Cost per model (USD)",
+      "type": "barchart",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "langfuse-clickhouse"
+      },
+      "description": "Стоимость по моделям. Langfuse рассчитывает её, когда модель сопоставлена с прайс-листом.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "langfuse-clickhouse"
+          },
+          "rawSql": "SELECT provided_model_name AS model, sum(total_cost) AS cost_usd FROM default.observations FINAL WHERE type = 'GENERATION' AND is_deleted = 0 AND $__timeFilter(start_time) GROUP BY model ORDER BY cost_usd DESC",
+          "format": 1,
+          "editorType": "sql"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "P50 / P99 latency per model (ms)",
+      "type": "barchart",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "langfuse-clickhouse"
+      },
+      "description": "Медиана и 99-й перцентиль длительности вызовов модели.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "langfuse-clickhouse"
+          },
+          "rawSql": "SELECT provided_model_name AS model, round(quantile(0.50)(dateDiff('millisecond', start_time, end_time))) AS p50_ms, round(quantile(0.99)(dateDiff('millisecond', start_time, end_time))) AS p99_ms FROM default.observations FINAL WHERE type = 'GENERATION' AND is_deleted = 0 AND end_time IS NOT NULL AND $__timeFilter(start_time) GROUP BY model ORDER BY p99_ms DESC",
+          "format": 1,
+          "editorType": "sql"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Observations by level",
+      "type": "piechart",
+      "options": {
+        "reduceOptions": {
+          "values": true,
+          "calcs": ["lastNotNull"],
+          "fields": "/^n$/"
+        }
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 8
+      },
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "langfuse-clickhouse"
+      },
+      "description": "Количество операций по уровням журнала.",
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "langfuse-clickhouse"
+          },
+          "rawSql": "SELECT level, count() AS n FROM default.observations FINAL WHERE is_deleted = 0 AND $__timeFilter(start_time) GROUP BY level ORDER BY n DESC",
+          "format": 1,
+          "editorType": "sql"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Tokens per day",
+      "type": "barchart",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 8
+      },
+      "datasource": {
+        "type": "grafana-clickhouse-datasource",
+        "uid": "langfuse-clickhouse"
+      },
+      "description": "Суммарные входные и выходные токены за день.",
+      "options": {
+        "xField": "day"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-clickhouse-datasource",
+            "uid": "langfuse-clickhouse"
+          },
+          "rawSql": "SELECT toString(toDate(start_time)) AS day, sum(usage_details['input']) AS input_tokens, sum(usage_details['output']) AS output_tokens FROM default.observations FINAL WHERE type = 'GENERATION' AND is_deleted = 0 AND $__timeFilter(start_time) GROUP BY day ORDER BY day",
+          "format": 1,
+          "editorType": "sql"
+        }
+      ]
+    }
+  ]
+}

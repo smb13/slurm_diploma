@@ -1,0 +1,9 @@
+apiVersion: 1
+
+providers:
+  - name: Langfuse
+    orgId: 1
+    folder: Langfuse
+    type: file
+    options:
+      path: /var/lib/grafana/dashboards

@@ -145,6 +145,37 @@ ID корневого сообщения Mattermost. При первом зап�
 
 ### Наблюдаемость в Langfuse
 
+#### Локальный стек Langfuse и Grafana
+
+`compose.observability.yaml` добавляет Langfuse Web и Worker, ClickHouse,
+Redis, S3-хранилище SeaweedFS и Grafana. Для метаданных Langfuse используется
+отдельная база `langfuse` на PostgreSQL проекта.
+
+Создайте `.env.observability` из
+[`.env.observability.example`](.env.observability.example) и заполните
+секреты. Для паролей и ключа шифрования подходит `openssl rand -hex 32`.
+Для ключей проекта добавьте к случайному значению префиксы `pk-lf-` и
+`sk-lf-` соответственно. Сохраните этот файл для повторных запусков:
+Langfuse использует ключ шифрования для чтения ранее сохранённых данных.
+
+```bash
+docker compose --env-file .env --env-file .env.observability \
+  -f compose.yaml -f compose.observability.yaml up -d --build
+```
+
+- Langfuse доступен по адресу [http://localhost:3000](http://localhost:3000).
+  При первом старте создаются организация `Slurm`, проект `Slurm Diploma`,
+  администратор и API-ключи проекта. Бот отправляет трассы в этот проект
+  через внутренний адрес Compose.
+- Grafana доступна по адресу [http://localhost:3001](http://localhost:3001).
+  Для входа используйте `GRAFANA_ADMIN_USER` и `GRAFANA_ADMIN_PASSWORD`.
+  В папке `Langfuse` автоматически появляются дашборд стоимости, задержек,
+  токенов и ошибок и правило `LLM P99 latency > 10s`. Grafana читает
+  наблюдения из ClickHouse с правом `SELECT`. Для отправки уведомлений
+  настройте канал в разделе Alerting.
+
+#### Подключение к существующему Langfuse
+
 Трассировка включается при наличии `LANGFUSE_PUBLIC_KEY` и
 `LANGFUSE_SECRET_KEY` от проекта Langfuse. Для своего сервера укажите
 `LANGFUSE_BASE_URL` с адресом, доступным контейнеру `app`. По умолчанию
