@@ -41,18 +41,36 @@ def ensure_regular_user(driver, username, email, password):
     try:
         user = driver.users.get_user_by_username(username)
     except ResourceNotFound:
-        driver.users.create_user({
+        user = driver.users.create_user({
             "username": username,
             "email": email,
             "password": password,
             "roles": "system_user",
         })
-        return
 
     if user.get("is_bot") or user.get("delete_at") or user["roles"].split() != ["system_user"]:
         raise RuntimeError(f"Account {username} is not an active regular user")
     if user["email"].casefold() != email.casefold():
         raise RuntimeError(f"Account {username} has a different email than MM_{username.upper()}_EMAIL")
+    return user["id"]
+
+
+def ensure_team_membership(driver, user_ids):
+    try:
+        team = driver.teams.get_team_by_name("team")
+    except ResourceNotFound:
+        team = driver.teams.create_team({"name": "team", "display_name": "team", "type": "I"})
+    if team.get("delete_at"):
+        raise RuntimeError("Mattermost team is archived")
+
+    team_id = team["id"]
+    for user_id in user_ids:
+        try:
+            member = driver.teams.get_team_member(team_id, user_id)
+        except ResourceNotFound:
+            member = None
+        if member is None or member.get("delete_at"):
+            driver.teams.add_user_to_team(team_id, {"team_id": team_id, "user_id": user_id})
 
 
 def get_bot_token(driver, connection, bot_id, token_file):
@@ -125,12 +143,12 @@ def initialize_mattermost(settings: Settings) -> str:
     try:
         if "system_admin" not in admin["roles"].split():
             raise RuntimeError(f"Account {settings.admin_username} is not a system administrator")
-        for username, email, password in regular_users:
-            ensure_regular_user(driver, username, email, password)
+        user_ids = [ensure_regular_user(driver, *user) for user in regular_users]
         bot_id = get_bot_id(driver, settings.bot_username)
+        ensure_team_membership(driver, [admin["id"], *user_ids, bot_id])
         token = get_bot_token(driver, connection, bot_id, settings.bot_token_file)
     finally:
         driver.logout()
 
-    print(f"Mattermost accounts ready: {', '.join(usernames)}")
+    print(f"Mattermost team ready: team ({', '.join(usernames)})")
     return token
