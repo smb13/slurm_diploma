@@ -4,4 +4,7 @@
 !app/
 !app/**/
 !app/**/*.py
-!app/mattermost/Dockerfile
+!Dockerfile
+!deploy/
+!deploy/mattermost/
+!deploy/mattermost/init.py

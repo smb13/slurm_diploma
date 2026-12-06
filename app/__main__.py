@@ -1,13 +1,17 @@
+import logging
+
 from requests import RequestException
 
 from app.core.settings import Settings
-from app.mattermost.init import initialize_mattermost
+from app.mattermost.bot import run_bot
+from deploy.mattermost.init import initialize_mattermost
 
 
 def main():
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     settings = Settings.from_env()
-    # The returned token is available to application code after startup.
-    return initialize_mattermost(settings)
+    token = initialize_mattermost(settings)
+    run_bot(settings, token)
 
 
 if __name__ == "__main__":

@@ -18,6 +18,15 @@ class Settings:
     bot_username: str
     bot_token_file: Path
 
+    @property
+    def mattermost_connection(self):
+        return {
+            "url": self.mattermost_host,
+            "scheme": self.mattermost_scheme,
+            "port": self.mattermost_port,
+            "request_timeout": 5,
+        }
+
     @classmethod
     def from_env(cls):
         load_dotenv(PROJECT_ROOT / ".env")

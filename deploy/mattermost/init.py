@@ -77,12 +77,7 @@ def initialize_mattermost(settings: Settings) -> str:
     if settings.admin_username.casefold() == settings.bot_username.casefold():
         raise ValueError("Administrator and bot must have different usernames")
 
-    connection = {
-        "url": settings.mattermost_host,
-        "scheme": settings.mattermost_scheme,
-        "port": settings.mattermost_port,
-        "request_timeout": 5,
-    }
+    connection = settings.mattermost_connection
     driver = Driver({
         **connection,
         "login_id": settings.admin_username,

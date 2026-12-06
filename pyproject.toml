@@ -6,6 +6,7 @@ dependencies = [
     "mattermostdriver==7.3.2",
     "python-dotenv>=1.2,<2",
     "requests>=2.25",
+    "websockets>=17.4,<18",
 ]
 
 [tool.uv]

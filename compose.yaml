@@ -15,34 +15,14 @@ services:
       - postgres-data:/var/lib/postgresql/data
 
   mattermost:
-    image: mattermost/mattermost-team-edition:11.7.0
-    restart: unless-stopped
-    depends_on:
-      postgres:
-        condition: service_healthy
-    ports:
-      - "127.0.0.1:8065:8065"
-    environment:
-      MM_SERVICESETTINGS_SITEURL: http://localhost:8065
-      MM_SERVICESETTINGS_ENABLEBOTACCOUNTCREATION: "true"
-      MM_SERVICESETTINGS_ENABLEUSERACCESSTOKENS: "true"
-      MM_TEAMSETTINGS_ENABLEOPENSERVER: "false"
-      MM_TEAMSETTINGS_ENABLEUSERCREATION: "true"
-      MM_EMAILSETTINGS_ENABLESIGNUPWITHEMAIL: "true"
-      MM_EMAILSETTINGS_REQUIREEMAILVERIFICATION: "false"
-      MM_PLUGINSETTINGS_ENABLE: "false"
-      MM_SQLSETTINGS_DRIVERNAME: postgres
-      MM_SQLSETTINGS_DATASOURCE: "postgres://mattermost:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/mattermost?sslmode=disable"
-    volumes:
-      - mattermost-config:/mattermost/config
-      - mattermost-data:/mattermost/data
-      - mattermost-plugins:/mattermost/plugins
-      - mattermost-client-plugins:/mattermost/client/plugins
+    extends:
+      file: deploy/mattermost/compose.yaml
+      service: mattermost
 
   app:
+    restart: unless-stopped
     build:
       context: .
-      dockerfile: app/mattermost/Dockerfile
     depends_on:
       mattermost:
         condition: service_started
@@ -55,6 +35,67 @@ services:
       - app-secrets:/run/app-secrets
     env_file: .env
 
+  kaneo-db-setup:
+    image: postgres:16-alpine
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      KANEO_DB_PASSWORD: ${KANEO_DB_PASSWORD:?Set KANEO_DB_PASSWORD in .env}
+    entrypoint:
+      - psql
+      - -w
+      - -v
+      - ON_ERROR_STOP=1
+      - -h
+      - postgres
+      - -U
+      - mattermost
+      - -d
+      - postgres
+      - -f
+      - /setup.sql
+    volumes:
+      - ./deploy/kaneo/database.sql:/setup.sql:ro
+
+  kaneo:
+    image: ghcr.io/usekaneo/kaneo:2.50.0
+    restart: unless-stopped
+    depends_on:
+      kaneo-db-setup:
+        condition: service_completed_successfully
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_DB: kaneo
+      POSTGRES_USER: kaneo
+      POSTGRES_PASSWORD: ${KANEO_DB_PASSWORD:?Set KANEO_DB_PASSWORD in .env}
+      AUTH_SECRET: ${KANEO_AUTH_SECRET:?Set KANEO_AUTH_SECRET in .env}
+      KANEO_CLIENT_URL: http://localhost:5173
+      DISABLE_WORKSPACE_CREATION: "true"
+      DISABLE_REGISTRATION: "true"
+    ports:
+      - "127.0.0.1:5173:5173"
+    healthcheck:
+      test: ["CMD", "wget", "-Y", "off", "-q", "--spider", "http://127.0.0.1:5173/api/health"]
+      interval: 5s
+      timeout: 3s
+      start_period: 60s
+      retries: 12
+
+  kaneo-init:
+    image: python:3.13-alpine
+    depends_on:
+      kaneo:
+        condition: service_healthy
+    environment:
+      KANEO_ADMIN_PASSWORD: ${KANEO_ADMIN_PASSWORD:?Set KANEO_ADMIN_PASSWORD in .env}
+      KANEO_MCP_PASSWORD: ${KANEO_MCP_PASSWORD:?Set KANEO_MCP_PASSWORD in .env}
+    command: ["python", "/setup.py"]
+    volumes:
+      - ./deploy/kaneo/setup.py:/setup.py:ro
+      - kaneo-secrets:/run/kaneo-secrets
+
 volumes:
   postgres-data:
   mattermost-config:
@@ -62,3 +103,4 @@ volumes:
   mattermost-plugins:
   mattermost-client-plugins:
   app-secrets:
+  kaneo-secrets:
