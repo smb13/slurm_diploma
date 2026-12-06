@@ -1,11 +1,17 @@
+import csv
 import fcntl
 import json
+import mimetypes
 import os
+import re
 from http.cookiejar import CookieJar
+from itertools import chain
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.error import HTTPError
 from urllib.request import HTTPCookieProcessor, Request, build_opener
+
+from app.kaneo.uploads import stage_attachment
 
 API = "http://kaneo:5173/api"
 ORIGIN = "http://localhost:5173"
@@ -13,6 +19,8 @@ WORKSPACE = "slurm-diploma"
 ADMIN_EMAIL = "kaneo-admin@example.org"
 MCP_EMAIL = "kaneo-mcp@example.org"
 KEY_FILE = Path("/run/kaneo-secrets/mcp-api-key")
+RESOURCES = Path("/resources")
+SEED_MARKER = re.compile(r"<!-- slurm-diploma-seed: ([a-z0-9-]+) -->")
 
 
 def request(client, path, *, body=None, method=None, headers=None, allow_unauthorized=False):
@@ -52,6 +60,56 @@ def setup_workflow(admin, project_id):
         )
         if column is not None:
             request(admin, f"/column/{column['id']}", method="PUT", body={"name": target_name})
+
+
+def existing_seed_ids(member, project_id):
+    page = 1
+    seen = set()
+    while True:
+        board = request(member, f"/task/tasks/{project_id}?limit=100&page={page}")
+        data = board["data"]
+        tasks = chain(*(column["tasks"] for column in data["columns"]), data["archivedTasks"], data["plannedTasks"])
+        for task in tasks:
+            desc = task.get("description") or ""
+            if task.get("descriptionDeferred"):
+                desc = request(member, f"/task/{task['id']}/description?offset=0")["content"]
+            seen.update(SEED_MARKER.findall(desc))
+        if page >= board["pagination"]["totalPages"]:
+            return seen
+        page += 1
+
+
+def seed_tasks(member, project_id):
+    with (RESOURCES / "dip.csv").open(encoding="utf-8", newline="") as file:
+        rows = list(csv.DictReader(file))
+    seen = existing_seed_ids(member, project_id)
+    public_api = os.environ.get("KANEO_PUBLIC_URL", ORIGIN).rstrip("/") + "/api"
+
+    def post_json(path, body):
+        return request(member, path, body=body)
+
+    for row in rows:
+        seed_id = row["seed_id"]
+        if seed_id in seen:
+            continue
+        marker = f"<!-- slurm-diploma-seed: {seed_id} -->"
+        parts = [marker, row["description"]]
+        asset_ids = []
+        for filename in filter(None, row["attachments"].split(";")):
+            if Path(filename).name != filename:
+                raise ValueError(f"Invalid seed attachment filename: {filename}")
+            content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+            asset_id, tag = stage_attachment(
+                post_json, project_id, filename, content_type, (RESOURCES / filename).read_bytes(), public_api,
+            )
+            parts.append(tag)
+            asset_ids.append(asset_id)
+        task = post_json(f"/task/{project_id}", {
+            "title": row["title"], "description": "\n\n".join(parts),
+            "priority": "no-priority", "status": row["status"], "draftAssetIds": asset_ids,
+        })
+        seen.add(seed_id)
+        print(f"Seeded Kaneo task DIP-{task['number']} ({seed_id})")
 
 
 def setup():
@@ -95,6 +153,7 @@ def setup():
     membership = workspace_for(member)
     if session["user"]["role"] != "user" or not membership or membership["role"] != "member":
         raise RuntimeError(f"{MCP_EMAIL} must have roles user and member")
+    seed_tasks(member, project["id"])
 
     if KEY_FILE.exists():
         headers = {"Authorization": f"Bearer {KEY_FILE.read_text().strip()}"}

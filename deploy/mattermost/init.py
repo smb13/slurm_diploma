@@ -11,7 +11,7 @@ from mattermostdriver.exceptions import (
 )
 from requests import RequestException
 
-from app.core.settings import Settings
+from app.core.settings import MATTERMOST_TEAM, SUPPORT_CHANNEL, Settings
 
 
 def wait_for_mattermost(driver):
@@ -57,20 +57,42 @@ def ensure_regular_user(driver, username, email, password):
 
 def ensure_team_membership(driver, user_ids):
     try:
-        team = driver.teams.get_team_by_name("team")
+        team = driver.teams.get_team_by_name(MATTERMOST_TEAM)
     except ResourceNotFound:
-        team = driver.teams.create_team({"name": "team", "display_name": "team", "type": "I"})
+        team = driver.teams.create_team({
+            "name": MATTERMOST_TEAM, "display_name": MATTERMOST_TEAM, "type": "I",
+        })
     if team.get("delete_at"):
         raise RuntimeError("Mattermost team is archived")
 
     team_id = team["id"]
+    active_members = {
+        member["user_id"] for member in driver.teams.get_team_members_by_id(team_id, user_ids)
+        if not member.get("delete_at")
+    }
     for user_id in user_ids:
-        try:
-            member = driver.teams.get_team_member(team_id, user_id)
-        except ResourceNotFound:
-            member = None
-        if member is None or member.get("delete_at"):
+        if user_id not in active_members:
             driver.teams.add_user_to_team(team_id, {"team_id": team_id, "user_id": user_id})
+    return team_id
+
+
+def ensure_support_channel(driver, team_id, user_ids):
+    try:
+        channel = driver.channels.get_channel_by_name(team_id, SUPPORT_CHANNEL)
+    except ResourceNotFound:
+        channel = driver.channels.create_channel({
+            "team_id": team_id, "name": SUPPORT_CHANNEL, "display_name": "Support Channel", "type": "O",
+        })
+    if channel.get("delete_at"):
+        raise RuntimeError(f"Mattermost channel {SUPPORT_CHANNEL} is archived")
+
+    channel_id = channel["id"]
+    members = {
+        member["user_id"] for member in driver.channels.get_channel_members_by_ids(channel_id, user_ids)
+    }
+    for user_id in user_ids:
+        if user_id not in members:
+            driver.channels.add_user(channel_id, {"user_id": user_id})
 
 
 def get_bot_token(driver, connection, bot_id, token_file):
@@ -145,10 +167,12 @@ def initialize_mattermost(settings: Settings) -> str:
             raise RuntimeError(f"Account {settings.admin_username} is not a system administrator")
         user_ids = [ensure_regular_user(driver, *user) for user in regular_users]
         bot_id = get_bot_id(driver, settings.bot_username)
-        ensure_team_membership(driver, [admin["id"], *user_ids, bot_id])
+        members = [admin["id"], *user_ids, bot_id]
+        team_id = ensure_team_membership(driver, members)
+        ensure_support_channel(driver, team_id, members)
         token = get_bot_token(driver, connection, bot_id, settings.bot_token_file)
     finally:
         driver.logout()
 
-    print(f"Mattermost team ready: team ({', '.join(usernames)})")
+    print(f"Mattermost channel ready: {MATTERMOST_TEAM}/{SUPPORT_CHANNEL} ({', '.join(usernames)})")
     return token

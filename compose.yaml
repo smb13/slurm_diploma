@@ -39,6 +39,9 @@ services:
       MM_ACTION_BIND: 0.0.0.0
       MM_ACTION_URL: http://app:8080/actions
       MM_ACTION_TRUSTED_HOST: mattermost
+      MM_THREAD_WAIT_SECONDS: ${MM_THREAD_WAIT_SECONDS:-5}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
     volumes:
       - app-secrets:/run/app-secrets
       - kaneo-secrets:/run/kaneo-secrets:ro
@@ -123,9 +126,12 @@ services:
     environment:
       KANEO_ADMIN_PASSWORD: ${KANEO_ADMIN_PASSWORD:?Set KANEO_ADMIN_PASSWORD in .env}
       KANEO_MCP_PASSWORD: ${KANEO_MCP_PASSWORD:?Set KANEO_MCP_PASSWORD in .env}
+      KANEO_PUBLIC_URL: ${KANEO_PUBLIC_URL:-http://localhost:5173}
     command: ["python", "/setup.py"]
     volumes:
       - ./deploy/kaneo/setup.py:/setup.py:ro
+      - ./app/kaneo/uploads.py:/app/kaneo/uploads.py:ro
+      - ./resources:/resources:ro
       - kaneo-secrets:/run/kaneo-secrets
 
 volumes:

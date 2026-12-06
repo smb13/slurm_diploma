@@ -12,9 +12,12 @@ from app.kaneo.client import call_tool
 
 
 def make_llm():
+    api_key = os.getenv("LLM_API_KEY", "").strip() or os.getenv("OPENROUTER_API_KEY", "").strip()
+    if not api_key:
+        raise ValueError("Set OPENROUTER_API_KEY or LLM_API_KEY for the workflow agents")
     return ChatOpenAI(
         model=os.getenv("LLM_MODEL", "anthropic/claude-sonnet-4.6"),
-        api_key=os.getenv("LLM_API_KEY") or os.getenv("OPENROUTER_API_KEY", "missing-key"),
+        api_key=api_key,
         base_url=os.getenv("LLM_BASE_URL", "https://openrouter.ai/api/v1"),
         timeout=60,
         max_retries=2,

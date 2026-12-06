@@ -13,12 +13,20 @@ from threading import Thread
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
+from openai import AuthenticationError
 
 from app.mattermost.attachments import read_files
 from app.workflow.agents import Classifier, KaneoAgent, make_llm
 from app.workflow.graph import build_graph
 
 logger = logging.getLogger(__name__)
+
+
+def is_user_post(post, bot_id):
+    return (
+        post["user_id"] != bot_id and not post.get("type") and not post.get("delete_at")
+        and (post.get("props") or {}).get("from_bot") not in (True, "true")
+    )
 
 
 class MattermostWorkflow:
@@ -99,7 +107,7 @@ class MattermostWorkflow:
             state, purpose, state["channel_id"], message, root=state["thread_id"], actor=actor,
         )
 
-    def support_channel(self):
+    def support_direct_channel(self):
         return self.driver.channels.create_direct_message_channel([self.bot_id, self.support_id])["id"]
 
     def publish(self, snapshot):
@@ -116,7 +124,7 @@ class MattermostWorkflow:
         if interrupt and interrupt["stage"] == "support":
             if time.time() >= state["deadline"]:
                 return
-            channel = self.support_channel()
+            channel = self.support_direct_channel()
             for number, task_url in state["pending"].items():
                 self.post_once(
                     state, number, channel,
@@ -133,7 +141,7 @@ class MattermostWorkflow:
             task = state["created"]
             reference = f"Создана задача **{task['number']}**.\n\n" if task else ""
             self.post_once(
-                state, "escalation-support", self.support_channel(),
+                state, "escalation-support", self.support_direct_channel(),
                 f"@support, нужна помощь. [Ветка Mattermost]({thread_url}).\n\n"
                 f"{reference}Сообщение пользователя:\n{state['message']}",
             )
@@ -154,9 +162,20 @@ class MattermostWorkflow:
         self.graph.invoke(value, config, durability="sync")
         self.publish(self.graph.get_state(config))
 
-    def start_request(self, post, message):
-        thread_id = post.get("root_id") or post["id"]
-        request_id = post["id"]
+    def collect_thread(self, thread_id, deadline):
+        thread = self.driver.posts.get_thread(thread_id)
+        posts = sorted(
+            (post for post in thread["posts"].values()
+             if post["create_at"] <= deadline and is_user_post(post, self.bot_id)),
+            key=lambda post: (post["id"] != thread_id, post["create_at"], post["id"]),
+        )
+        return {
+            "message": "\n\n".join(post["message"].strip() for post in posts if post["message"].strip()),
+            "file_ids": list(dict.fromkeys(file_id for post in posts for file_id in post.get("file_ids") or [])),
+        }
+
+    def start_request(self, post, deadline):
+        thread_id = request_id = post["id"]
         current = self.records.execute(
             "SELECT 1 FROM workflow_requests WHERE request_id = ? OR (thread_id = ? AND active = 1)",
             (request_id, thread_id),
@@ -169,14 +188,20 @@ class MattermostWorkflow:
             )
         initial = {
             "request_id": request_id, "thread_id": thread_id, "channel_id": post["channel_id"],
-            "requester": post["user_id"], "message": message, "file_ids": post.get("file_ids") or [],
+            "requester": post["user_id"], "message": "", "file_ids": [],
             "ocr": "", "filenames": [], "uids": [], "lookup": False, "tasks": [], "created": {},
             "escalation": False, "sufficient": False, "pending": {}, "outcomes": {}, "deadline": 0.0,
         }
         try:
+            initial.update(self.collect_thread(thread_id, deadline))
             self.invoke(thread_id, initial)
-        except Exception:
-            logger.exception("Workflow failed for Mattermost post %s", request_id)
+        except Exception as error:
+            if isinstance(error, AuthenticationError):
+                logger.error("LLM rejected the API key (HTTP 401). Check OPENROUTER_API_KEY or LLM_API_KEY.")
+                message = "Не удалось подключиться к модели. Администратору нужно проверить API-ключ."
+            else:
+                logger.exception("Workflow failed for Mattermost post %s", request_id)
+                message = "Не удалось обработать запрос. Проверьте Kaneo перед повтором."
             snapshot = self.graph.get_state(self.config(thread_id))
             if snapshot.values.get("request_id") == request_id and (
                 not snapshot.next or any(task.interrupts for task in snapshot.tasks)
@@ -187,7 +212,7 @@ class MattermostWorkflow:
                 self.records.execute(
                     "UPDATE workflow_requests SET active = 0 WHERE request_id = ?", (request_id,),
                 )
-            self.reply(initial, "error", "Не удалось обработать запрос. Проверьте Kaneo перед повтором.")
+            self.reply(initial, "error", message)
 
     def vote(self, payload, received_at):
         context = payload["context"]

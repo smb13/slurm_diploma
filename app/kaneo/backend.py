@@ -2,7 +2,7 @@ import base64
 import binascii
 import re
 from email.message import Message
-from html import escape, unescape
+from html import unescape
 from itertools import chain
 from pathlib import Path
 from time import sleep
@@ -12,10 +12,13 @@ from urllib.parse import unquote
 import requests
 from pydantic import BaseModel
 
+from app.kaneo.uploads import UploadError, stage_attachment
+
 WORKSPACE = "slurm-diploma"
 PROJECT = "DIP"
 MAX_FILE_BYTES = 10 * 1024 * 1024
-MAX_FILES = 5
+# Kaneo's create-task API accepts up to 100 staged attachment IDs.
+MAX_FILES = 100
 ASSET_PATH = re.compile(r"/api/asset/([a-zA-Z0-9_-]+)")
 
 
@@ -219,31 +222,16 @@ class Kaneo:
         return self.result(updated, columns)
 
     def stage_file(self, project_id, file, content):
-        path = f"/task/draft-upload/{project_id}"
-        metadata = {
-            "filename": file.filename,
-            "contentType": file.content_type.strip() or "application/octet-stream",
-            "size": len(content),
-            "surface": "description",
-        }
-        upload = self.request("POST", path, json=metadata).json()
+        def post_json(path, body):
+            return self.request("POST", path, json=body).json()
+
         try:
-            with requests.put(
-                upload["uploadUrl"], data=content, headers=upload["headers"],
-                timeout=60, allow_redirects=False,
-            ) as response:
-                if not 200 <= response.status_code < 300:
-                    raise KaneoError(f"Хранилище вложений вернуло HTTP {response.status_code}.")
-        except requests.RequestException:
-            raise KaneoError("Хранилище вложений недоступно.") from None
-        asset = self.request("POST", f"{path}/finalize", json={**metadata, "key": upload["key"]}).json()
-        url = f"{self.public_api}/asset/{asset['id']}"
-        tag = (
-            f'<kaneo-attachment url="{escape(url, quote=True)}" '
-            f'filename="{escape(file.filename, quote=True)}" '
-            f'mime-type="{escape(metadata["contentType"], quote=True)}" size="{len(content)}" />'
-        )
-        return asset["id"], tag
+            return stage_attachment(
+                post_json, project_id, file.filename,
+                file.content_type.strip() or "application/octet-stream", content, self.public_api,
+            )
+        except UploadError as error:
+            raise KaneoError(str(error)) from None
 
     def create(self, description, title, attachments):
         description = description.strip()

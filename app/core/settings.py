@@ -1,10 +1,13 @@
 import os
 from dataclasses import dataclass, field
+from math import isfinite
 from pathlib import Path
 
 from dotenv import load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+MATTERMOST_TEAM = "team"
+SUPPORT_CHANNEL = "support-channel"
 
 
 @dataclass(frozen=True)
@@ -21,6 +24,7 @@ class Settings:
     customer_password: str = field(repr=False)
     support_email: str
     support_password: str = field(repr=False)
+    thread_wait_seconds: float = 5.0
 
     @property
     def mattermost_connection(self):
@@ -53,6 +57,9 @@ class Settings:
             raise ValueError("Set MM_SUPPORT_EMAIL and MM_SUPPORT_PASSWORD in .env or in the environment")
 
         token_file = Path(os.environ.get("MM_BOT_TOKEN_FILE", ".secrets/mattermost-bot-token"))
+        thread_wait_seconds = float(os.environ.get("MM_THREAD_WAIT_SECONDS", "5"))
+        if not isfinite(thread_wait_seconds) or thread_wait_seconds < 0:
+            raise ValueError("MM_THREAD_WAIT_SECONDS must be a finite non-negative number")
         return cls(
             mattermost_host=os.environ.get("MM_HOST", "localhost"),
             mattermost_scheme=os.environ.get("MM_SCHEME", "http"),
@@ -66,4 +73,5 @@ class Settings:
             customer_password=customer_password,
             support_email=support_email,
             support_password=support_password,
+            thread_wait_seconds=thread_wait_seconds,
         )
