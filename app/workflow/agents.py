@@ -51,20 +51,21 @@ class Classifier:
         return result["structured_response"].delivery_status
 
 
-def invoke_mcp(name, **arguments):
-    result = asyncio.run(call_tool(name, arguments))
-    if result.isError:
-        error = next((item.text for item in result.content if item.type == "text"), "")
-        raise RuntimeError(error or f"MCP tool {name} failed")
-    if result.structuredContent is None:
-        raise RuntimeError(f"MCP tool {name} returned no structured result")
-    return result.structuredContent
-
-
 class KaneoAgent:
-    def __init__(self, model, load_files):
+    def __init__(self, model, load_files, observability):
         self.model = model
         self.load_files = load_files
+        self.observability = observability
+
+    def invoke_mcp(self, name, **arguments):
+        with self.observability.span(f"kaneo.mcp.{name}", as_type="tool"):
+            result = asyncio.run(call_tool(name, arguments))
+            if result.isError:
+                error = next((item.text for item in result.content if item.type == "text"), "")
+                raise RuntimeError(error or f"MCP tool {name} failed")
+            if result.structuredContent is None:
+                raise RuntimeError(f"MCP tool {name} returned no structured result")
+            return result.structuredContent
 
     def execute(self, capability, context):
         # Bind only the capability authorized by the current graph node.
@@ -86,7 +87,7 @@ class KaneoAgent:
         def search_kaneo() -> list[dict]:
             """Find Kaneo tasks matching any extracted filename or its UID through MCP."""
             terms = list(dict.fromkeys([*filenames, *uids]))
-            return invoke_mcp(
+            return self.invoke_mcp(
                 "search_tasks_by_filename", filename=terms[0], alternative_names=terms[1:],
             )["tasks"]
 
@@ -96,7 +97,7 @@ class KaneoAgent:
         @tool
         def create_kaneo(title: str) -> dict:
             """Create the task through MCP with a concise title; use the full supplied context as description."""
-            return invoke_mcp(
+            return self.invoke_mcp(
                 "create_task", title=title.strip()[:120] or "Запрос из Mattermost",
                 description=description, files=self.load_files(file_ids),
             )
@@ -107,7 +108,7 @@ class KaneoAgent:
         @tool
         def send_to_review() -> dict:
             """Move the approved task through its Kaneo columns up to Preview."""
-            workflow = invoke_mcp("get_task_workflow", number=number)
+            workflow = self.invoke_mcp("get_task_workflow", number=number)
             columns = sorted(workflow["columns"], key=lambda column: column["position"])
             try:
                 current = next(i for i, col in enumerate(columns) if col["slug"] == workflow["status_slug"])
@@ -117,7 +118,7 @@ class KaneoAgent:
             if current > review:
                 raise RuntimeError("Задача уже находится правее Preview.")
             for before, after in zip(columns[current:review], columns[current + 1:review + 1]):
-                invoke_mcp(
+                self.invoke_mcp(
                     "transition_task", number=number, target=after["slug"], expected_status=before["slug"],
                 )
             return {"number": number, "url": workflow["url"]}
@@ -128,13 +129,13 @@ class KaneoAgent:
         @tool
         def close_kaneo() -> dict:
             """Close the task approved by support if it is still in Preview."""
-            workflow = invoke_mcp("get_task_workflow", number=number)
+            workflow = self.invoke_mcp("get_task_workflow", number=number)
             preview = next(
                 (col for col in workflow["columns"] if col["name"].casefold() == "preview"), None
             )
             if preview is None:
                 raise RuntimeError("В Kaneo не найдена колонка Preview.")
-            return invoke_mcp(
+            return self.invoke_mcp(
                 "transition_task", number=number, target="Closed", expected_status=preview["slug"],
             )
 

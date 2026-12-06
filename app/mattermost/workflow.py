@@ -3,21 +3,22 @@ import json
 import logging
 import os
 import socket
-import sqlite3
 import time
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from queue import Empty, Queue
 from threading import Thread
 
-from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 from openai import AuthenticationError
+from psycopg import OperationalError
+
+from app.core.observability import Observability
 
 from app.mattermost.attachments import read_files
 from app.workflow.agents import Classifier, KaneoAgent, make_llm
 from app.workflow.graph import build_graph
+from app.workflow.storage import open_workflow_storage
 
 logger = logging.getLogger(__name__)
 
@@ -39,25 +40,12 @@ class MattermostWorkflow:
         self.callback_url = os.getenv("MM_ACTION_URL", "http://localhost:8080/actions")
         self.trusted_host = os.getenv("MM_ACTION_TRUSTED_HOST", "localhost")
         self.jobs = Queue()
-        path = Path(os.getenv("WORKFLOW_DB", ".secrets/support-workflow.sqlite3"))
-        path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-        self.database = sqlite3.connect(path, check_same_thread=False)
-        self.records = sqlite3.connect(path, check_same_thread=False)
-        self.records.executescript("""
-            CREATE TABLE IF NOT EXISTS workflow_requests (
-                thread_id TEXT NOT NULL, request_id TEXT PRIMARY KEY, active INTEGER NOT NULL
-            );
-            CREATE UNIQUE INDEX IF NOT EXISTS active_workflow_thread
-                ON workflow_requests(thread_id) WHERE active = 1;
-            CREATE TABLE IF NOT EXISTS workflow_posts (
-                request_id TEXT NOT NULL, purpose TEXT NOT NULL, post_id TEXT NOT NULL,
-                PRIMARY KEY(request_id, purpose)
-            );
-        """)
         load_files = partial(read_files, base_url=base_url, token=token)
         model = make_llm()
+        self.observability = Observability()
+        self.records, checkpointer = open_workflow_storage()
         self.graph = build_graph(
-            SqliteSaver(self.database), Classifier(model), KaneoAgent(model, load_files),
+            checkpointer, Classifier(model), KaneoAgent(model, load_files, self.observability),
             load_files, self.thread_url,
         )
 
@@ -85,10 +73,11 @@ class MattermostWorkflow:
 
     def post_once(self, state, purpose, channel, message, *, root=None, actor=None):
         request_id = state["request_id"]
-        row = self.records.execute(
-            "SELECT post_id FROM workflow_posts WHERE request_id = ? AND purpose = ?",
-            (request_id, purpose),
-        ).fetchone()
+        with self.records.connection() as conn:
+            row = conn.execute(
+                "SELECT post_id FROM workflow_posts WHERE request_id = %s AND purpose = %s",
+                (request_id, purpose),
+            ).fetchone()
         if row:
             return
         post = {"channel_id": channel, "message": message}
@@ -97,9 +86,9 @@ class MattermostWorkflow:
         if actor:
             post["props"] = self.buttons(state, purpose, actor)
         result = self.driver.posts.create_post(post)
-        with self.records:
-            self.records.execute(
-                "INSERT INTO workflow_posts VALUES (?, ?, ?)", (request_id, purpose, result["id"]),
+        with self.records.connection() as conn:
+            conn.execute(
+                "INSERT INTO workflow_posts VALUES (%s, %s, %s)", (request_id, purpose, result["id"]),
             )
 
     def reply(self, state, purpose, message, *, actor=None):
@@ -148,19 +137,23 @@ class MattermostWorkflow:
         if state["outcomes"]:
             outcomes = "\n".join(f"- {number} — {status}" for number, status in state["outcomes"].items())
             self.reply(state, "outcome", f"Результат согласования\n\n{outcomes}")
-        with self.records:
-            self.records.execute(
-                "UPDATE workflow_requests SET active = 0 WHERE request_id = ?", (state["request_id"],),
+        self.finish_request(state["request_id"])
+
+    def finish_request(self, request_id):
+        with self.records.connection() as conn:
+            conn.execute(
+                "UPDATE workflow_requests SET active = FALSE WHERE request_id = %s", (request_id,),
             )
 
     @staticmethod
     def config(thread_id):
         return {"configurable": {"thread_id": thread_id}}
 
-    def invoke(self, thread_id, value):
+    def invoke(self, thread_id, value, *, phase):
         config = self.config(thread_id)
-        self.graph.invoke(value, config, durability="sync")
-        self.publish(self.graph.get_state(config))
+        with self.observability.workflow(thread_id, phase) as tracing:
+            self.graph.invoke(value, {**config, **tracing}, durability="sync")
+            self.publish(self.graph.get_state(config))
 
     def collect_thread(self, thread_id, deadline):
         thread = self.driver.posts.get_thread(thread_id)
@@ -176,16 +169,14 @@ class MattermostWorkflow:
 
     def start_request(self, post, deadline):
         thread_id = request_id = post["id"]
-        current = self.records.execute(
-            "SELECT 1 FROM workflow_requests WHERE request_id = ? OR (thread_id = ? AND active = 1)",
-            (request_id, thread_id),
-        ).fetchone()
-        if current:
+        with self.records.connection() as conn:
+            inserted = conn.execute(
+                """INSERT INTO workflow_requests VALUES (%s, %s, TRUE)
+                   ON CONFLICT DO NOTHING RETURNING request_id""",
+                (thread_id, request_id),
+            ).fetchone()
+        if not inserted:
             return
-        with self.records:
-            self.records.execute(
-                "INSERT INTO workflow_requests VALUES (?, ?, 1)", (thread_id, request_id),
-            )
         initial = {
             "request_id": request_id, "thread_id": thread_id, "channel_id": post["channel_id"],
             "requester": post["user_id"], "message": "", "file_ids": [],
@@ -194,7 +185,7 @@ class MattermostWorkflow:
         }
         try:
             initial.update(self.collect_thread(thread_id, deadline))
-            self.invoke(thread_id, initial)
+            self.invoke(thread_id, initial, phase="request")
         except Exception as error:
             if isinstance(error, AuthenticationError):
                 logger.error("LLM rejected the API key (HTTP 401). Check OPENROUTER_API_KEY or LLM_API_KEY.")
@@ -208,50 +199,51 @@ class MattermostWorkflow:
             ):
                 # The graph reached a checkpoint. Retry delivery without rerunning its operations.
                 return
-            with self.records:
-                self.records.execute(
-                    "UPDATE workflow_requests SET active = 0 WHERE request_id = ?", (request_id,),
-                )
+            self.finish_request(request_id)
             self.reply(initial, "error", message)
 
     def vote(self, payload, received_at):
         context = payload["context"]
         thread_id = context["thread_id"]
         purpose = context["purpose"]
-        row = self.records.execute(
-            """SELECT w.request_id, p.post_id
-               FROM workflow_requests w JOIN workflow_posts p ON p.request_id = w.request_id
-               WHERE w.thread_id = ? AND w.active = 1 AND p.purpose = ?""",
-            (thread_id, purpose),
-        ).fetchone()
+        with self.records.connection() as conn:
+            row = conn.execute(
+                """SELECT w.request_id, p.post_id
+                   FROM workflow_requests w JOIN workflow_posts p ON p.request_id = w.request_id
+                   WHERE w.thread_id = %s AND w.active AND p.purpose = %s""",
+                (thread_id, purpose),
+            ).fetchone()
         if row != (context["request_id"], payload.get("post_id")):
             return
         snapshot = self.graph.get_state(self.config(thread_id))
         if purpose == "user" and snapshot.next == ("ask_user",):
-            self.invoke(thread_id, Command(resume={"yes": context["yes"]}))
+            self.invoke(thread_id, Command(resume={"yes": context["yes"]}), phase="requester-decision")
         elif (snapshot.next == ("support_vote",) and purpose in snapshot.values["pending"]
               and received_at < snapshot.values["deadline"]):
-            self.invoke(thread_id, Command(resume={"number": purpose, "yes": context["yes"]}))
+            self.invoke(
+                thread_id, Command(resume={"number": purpose, "yes": context["yes"]}), phase="support-decision",
+            )
 
     def check_pending(self, *, recover=False):
-        for thread_id, request_id in self.records.execute(
-            "SELECT thread_id, request_id FROM workflow_requests WHERE active = 1"
-        ).fetchall():
+        try:
+            with self.records.connection() as conn:
+                requests = conn.execute("SELECT thread_id, request_id FROM workflow_requests WHERE active").fetchall()
+        except OperationalError:
+            logger.warning("PostgreSQL unavailable while checking pending workflows")
+            return
+        for thread_id, request_id in requests:
             try:
                 snapshot = self.graph.get_state(self.config(thread_id))
                 is_current = snapshot.values.get("request_id") == request_id
                 if is_current and snapshot.next == ("support_vote",) and time.time() >= snapshot.values["deadline"]:
-                    self.invoke(thread_id, Command(resume={"timeout": True}))
+                    self.invoke(thread_id, Command(resume={"timeout": True}), phase="timeout")
                 elif is_current and not snapshot.next:
                     self.publish(snapshot)
                 elif is_current and any(task.interrupts for task in snapshot.tasks):
                     self.publish(snapshot)
                 elif recover:
                     # An interrupted external operation may have completed before shutdown.
-                    with self.records:
-                        self.records.execute(
-                            "UPDATE workflow_requests SET active = 0 WHERE request_id = ?", (request_id,),
-                        )
+                    self.finish_request(request_id)
                     if is_current:
                         self.reply(snapshot.values, "error", "Обработка прервалась. Проверьте Kaneo перед повтором.")
             except Exception:

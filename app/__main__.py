@@ -1,4 +1,5 @@
 import logging
+import signal
 
 from requests import RequestException
 
@@ -14,7 +15,13 @@ def main():
     run_bot(settings, token)
 
 
+def stop_app(_signum, _frame):
+    raise SystemExit(0)
+
+
 if __name__ == "__main__":
+    # Exit through Python's atexit handlers so the tracing SDK can drain its buffer.
+    signal.signal(signal.SIGTERM, stop_app)
     try:
         main()
     except (OSError, RequestException, RuntimeError, ValueError) as error:

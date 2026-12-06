@@ -28,6 +28,8 @@ services:
         condition: service_started
       kaneo-init:
         condition: service_completed_successfully
+      workflow-db-setup:
+        condition: service_completed_successfully
     environment:
       MM_HOST: mattermost
       MM_SCHEME: http
@@ -35,17 +37,37 @@ services:
       MM_BOT_TOKEN_FILE: /run/app-secrets/mattermost-bot-token
       KANEO_URL: http://kaneo:5173
       KANEO_MCP_KEY_FILE: /run/kaneo-secrets/mcp-api-key
-      WORKFLOW_DB: /run/app-secrets/support-workflow.sqlite3
+      WORKFLOW_DB_HOST: postgres
+      WORKFLOW_DATABASE_URL: ${WORKFLOW_DATABASE_URL:-}
+      WORKFLOW_LEGACY_SQLITE: /run/app-secrets/support-workflow.sqlite3
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       MM_ACTION_BIND: 0.0.0.0
       MM_ACTION_URL: http://app:8080/actions
       MM_ACTION_TRUSTED_HOST: mattermost
       MM_THREAD_WAIT_SECONDS: ${MM_THREAD_WAIT_SECONDS:-5}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+      LANGFUSE_BASE_URL: ${LANGFUSE_BASE_URL:-}
+      LANGFUSE_HOST: ${LANGFUSE_HOST:-}
+      LANGFUSE_TRACING_ENVIRONMENT: ${LANGFUSE_TRACING_ENVIRONMENT:-default}
+      LANGFUSE_TRACING_ENABLED: ${LANGFUSE_TRACING_ENABLED:-true}
     volumes:
       - app-secrets:/run/app-secrets
       - kaneo-secrets:/run/kaneo-secrets:ro
     env_file: .env
+
+  workflow-db-setup:
+    image: postgres:16-alpine
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    command: ["psql", "-w", "-v", "ON_ERROR_STOP=1", "-h", "postgres", "-U", "mattermost", "-d", "postgres", "-f", "/setup.sql"]
+    volumes:
+      - ./deploy/workflow/database.sql:/setup.sql:ro
 
   kaneo-db-setup:
     image: postgres:16-alpine
