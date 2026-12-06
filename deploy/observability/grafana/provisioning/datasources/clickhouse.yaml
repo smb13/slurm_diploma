@@ -1,0 +1,17 @@
+apiVersion: 1
+
+datasources:
+  - name: Langfuse ClickHouse
+    uid: langfuse-clickhouse
+    type: grafana-clickhouse-datasource
+    access: proxy
+    isDefault: true
+    editable: false
+    jsonData:
+      host: langfuse-clickhouse
+      port: 9000
+      protocol: native
+      username: grafana
+      defaultDatabase: default
+    secureJsonData:
+      password: $GRAFANA_CLICKHOUSE_PASSWORD

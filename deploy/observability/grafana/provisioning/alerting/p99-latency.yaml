@@ -1,0 +1,44 @@
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: langfuse-latency
+    folder: Langfuse
+    interval: 1m
+    rules:
+      - uid: langfuse-p99-latency
+        title: LLM P99 latency > 10s
+        condition: B
+        for: 1m
+        noDataState: OK
+        execErrState: Error
+        annotations:
+          summary: P99 вызовов LLM за последний час превысил 10 секунд
+        labels:
+          severity: warning
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 3600
+              to: 0
+            datasourceUid: langfuse-clickhouse
+            model:
+              refId: A
+              editorType: sql
+              format: 1
+              rawSql: >-
+                SELECT quantile(0.99)(dateDiff('millisecond', start_time, end_time)) AS p99_ms
+                FROM default.observations FINAL
+                WHERE type = 'GENERATION' AND is_deleted = 0 AND end_time IS NOT NULL
+                  AND start_time >= now() - INTERVAL 1 HOUR
+                HAVING count() > 0
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [10000]

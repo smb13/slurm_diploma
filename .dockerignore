@@ -1,0 +1,10 @@
+**
+!pyproject.toml
+!uv.lock
+!app/
+!app/**/
+!app/**/*.py
+!Dockerfile
+!deploy/
+!deploy/mattermost/
+!deploy/mattermost/init.py

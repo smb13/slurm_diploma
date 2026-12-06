@@ -151,6 +151,8 @@ activemq-data/
 
 # Environments
 .env
+.env.observability
+.secrets/
 .envrc
 .venv
 env/
