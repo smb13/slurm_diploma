@@ -137,8 +137,11 @@ class Kaneo:
             return ""
 
     def search(self, filename):
-        query = search_text(filename.strip())
-        if not query:
+        return self.search_files([filename])
+
+    def search_files(self, filenames):
+        queries = {search_text(name.strip()) for name in filenames if name.strip()}
+        if not queries:
             raise ValueError("Укажите имя файла или его часть.")
         project_id = self.project_id()
         columns = self.columns(project_id)
@@ -156,7 +159,8 @@ class Kaneo:
             )
             for task in tasks:
                 description = self.description(task)
-                match = query in search_text(description)
+                normalized = search_text(description)
+                match = any(query in normalized for query in queries)
                 if not match:
                     comments = self.request("GET", f"/activity/{task['id']}").json()
                     text = "\n".join(
@@ -166,7 +170,8 @@ class Kaneo:
                     for asset_id in dict.fromkeys(ASSET_PATH.findall(text)):
                         if asset_id not in asset_names:
                             asset_names[asset_id] = self.asset_name(asset_id)
-                        if query in search_text(asset_names[asset_id]):
+                        asset_name = search_text(asset_names[asset_id])
+                        if any(query in asset_name for query in queries):
                             match = True
                             break
                 if match:
@@ -175,15 +180,20 @@ class Kaneo:
                 return list(matches.values())
             page += 1
 
-    def transition(self, number, target):
+    def task_workflow(self, number):
         number = number.strip().upper()
         if not re.fullmatch(r"DIP-[1-9][0-9]*", number):
             raise ValueError("Укажите номер задачи, например DIP-42.")
+        project_id = self.project_id()
+        columns = self.columns(project_id)
+        task = self.request("GET", f"/task/by-ticket-id/{number}", params={"projectId": project_id}).json()
+        return task, columns
+
+    def transition(self, number, target, expected_status=None):
         target = target.strip()
         if not target:
             raise ValueError("Укажите целевой статус.")
-        project_id = self.project_id()
-        columns = self.columns(project_id)
+        task, columns = self.task_workflow(number)
         matches = [
             col for col in columns
             if target.casefold() in (col["name"].casefold(), col["slug"].casefold())
@@ -193,10 +203,11 @@ class Kaneo:
         if len(matches) > 1:
             raise ValueError(f"Статус «{target}» соответствует нескольким колонкам проекта {PROJECT}.")
         destination = matches[0]
-        task = self.request("GET", f"/task/by-ticket-id/{number}", params={"projectId": project_id}).json()
         current = next((col for col in columns if col["slug"] == task["status"]), None)
         if current is None:
             raise ValueError(f"Текущий статус «{task['status']}» задачи {number} вне колонок доски.")
+        if expected_status is not None and current["slug"] != expected_status:
+            raise ValueError(f"Статус задачи {number} изменился. Текущая колонка «{current['name']}».")
         if destination["position"] <= current["position"]:
             raise ValueError(
                 f"{number} сейчас в статусе «{current['name']}». "

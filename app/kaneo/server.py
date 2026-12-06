@@ -18,6 +18,19 @@ class SearchResult(TypedDict):
     tasks: list[TaskResult]
 
 
+class Column(TypedDict):
+    name: str
+    slug: str
+    position: int
+
+
+class TaskWorkflow(TypedDict):
+    number: str
+    status_slug: str
+    url: str
+    columns: list[Column]
+
+
 def kaneo():
     return Kaneo(
         os.environ.get("KANEO_URL", "http://localhost:5173"),
@@ -27,17 +40,32 @@ def kaneo():
 
 
 @mcp.tool()
-def search_tasks_by_filename(filename: str) -> SearchResult:
+def search_tasks_by_filename(filename: str, alternative_names: list[str] | None = None) -> SearchResult:
     """Find DIP tasks by a case-insensitive substring in filenames or descriptions."""
     with kaneo() as api:
-        return {"tasks": api.search(filename)}
+        return {"tasks": api.search_files([filename, *(alternative_names or [])])}
 
 
 @mcp.tool()
-def transition_task(number: str, target: str) -> TaskResult:
+def get_task_workflow(number: str) -> TaskWorkflow:
+    """Read the task URL, current status slug and ordered workflow columns."""
+    with kaneo() as api:
+        task, columns = api.task_workflow(number)
+        url = (
+            f"{api.public_api.removesuffix('/api')}/dashboard/workspace/{task['workspaceId']}"
+            f"/project/{task['projectId']}/task/{task['id']}"
+        )
+        return {
+            "number": f"DIP-{task['number']}", "status_slug": task["status"], "url": url,
+            "columns": [{key: col[key] for key in ("name", "slug", "position")} for col in columns],
+        }
+
+
+@mcp.tool()
+def transition_task(number: str, target: str, expected_status: str | None = None) -> TaskResult:
     """Move a DIP task to any later board column by its name or slug."""
     with kaneo() as api:
-        return api.transition(number, target)
+        return api.transition(number, target, expected_status)
 
 
 @mcp.tool()

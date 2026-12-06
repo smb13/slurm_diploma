@@ -4,18 +4,16 @@ import re
 import time
 
 from mattermostdriver import Driver
-from mattermostdriver.exceptions import HTTPError
-from requests import RequestException
 from websockets.exceptions import ConnectionClosed, WebSocketException
 from websockets.sync.client import connect
 
 from app.core.settings import Settings
-from app.mattermost.commands import command_reply
+from app.mattermost.workflow import MattermostWorkflow
 
 logger = logging.getLogger(__name__)
 
 
-def reply_to_post(driver, event, bot_id, mention, base_url, token):
+def dispatch_post(workflow, event, bot_id, mention):
     if event.get("event") != "posted":
         return
 
@@ -26,30 +24,17 @@ def reply_to_post(driver, event, bot_id, mention, base_url, token):
     if data.get("channel_type") != "D" and not mention.search(post["message"]):
         return
 
-    thread_id = post.get("root_id") or post["id"]
-    try:
-        message = command_reply(
-            mention.sub("", post["message"], count=1), post.get("file_ids") or [], base_url, token,
-        )
-    except ValueError as error:
-        message = str(error)
-    except (OSError, RequestException, RuntimeError, ExceptionGroup):
-        logger.exception("Could not run Kaneo command for Mattermost post %s", post["id"])
-        message = "Ошибка при обращении к Kaneo. Если операция изменяла задачу, проверьте её перед повтором."
-
-    try:
-        driver.posts.create_post({
-            "channel_id": post["channel_id"],
-            "root_id": thread_id,
-            "message": message,
-        })
-    except (HTTPError, RequestException) as error:
-        logger.warning("Could not reply to Mattermost post %s: %s", post["id"], error)
+    message = mention.sub("", post["message"], count=1).strip()
+    if message or post.get("file_ids"):
+        workflow.jobs.put((workflow.start_request, (post, message)))
 
 
 def run_bot(settings: Settings, token: str):
     driver = Driver({**settings.mattermost_connection, "token": token})
     bot = driver.login()
+    support = driver.users.get_user_by_username("support")
+    workflow = MattermostWorkflow(driver, token, bot["id"], support["id"], settings.mattermost_url)
+    workflow.serve()
     mention = re.compile(
         rf"(?<![\w@])@{re.escape(bot['username'])}(?![\w-]|\.\w)", re.IGNORECASE
     )
@@ -64,7 +49,7 @@ def run_bot(settings: Settings, token: str):
                     event = json.loads(message)
                     if event.get("event") == "hello":
                         logger.info("Mattermost bot @%s is listening", bot["username"])
-                    reply_to_post(driver, event, bot["id"], mention, settings.mattermost_url, token)
+                    dispatch_post(workflow, event, bot["id"], mention)
         except (ConnectionClosed, OSError) as error:
             logger.warning("Mattermost WebSocket disconnected: %s", error)
         except WebSocketException as error:

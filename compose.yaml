@@ -35,6 +35,10 @@ services:
       MM_BOT_TOKEN_FILE: /run/app-secrets/mattermost-bot-token
       KANEO_URL: http://kaneo:5173
       KANEO_MCP_KEY_FILE: /run/kaneo-secrets/mcp-api-key
+      WORKFLOW_DB: /run/app-secrets/support-workflow.sqlite3
+      MM_ACTION_BIND: 0.0.0.0
+      MM_ACTION_URL: http://app:8080/actions
+      MM_ACTION_TRUSTED_HOST: mattermost
     volumes:
       - app-secrets:/run/app-secrets
       - kaneo-secrets:/run/kaneo-secrets:ro
