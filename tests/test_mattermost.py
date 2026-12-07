@@ -130,11 +130,39 @@ def test_publish_prompts_and_final_results(service, monkeypatch):
     service.post_once.reset_mock()
     service.publish(snapshot(stage="support"))
     service.post_once.assert_not_called()
-    completed = state(created={"number": "DIP-2", "status": "To Do"}, escalation=True, outcomes={"DIP-1": "Closed"})
+    completed = state(
+        created={"number": "DIP-2", "status": "To Do"}, escalation=True,
+        outcomes={"DIP-1": "Preview, support отклонил закрытие"},
+    )
     service.publish(snapshot(completed))
     assert [entry.args[1] for entry in service.reply.call_args_list[-3:]] == ["created", "escalation", "outcome"]
     assert service.post_once.call_args.args[1] == "escalation-support"
     service.finish_request.assert_called_once_with("root")
+
+
+def test_publish_closure_while_other_tasks_await_support(service, monkeypatch):
+    service.driver.channels.create_direct_message_channel.return_value = {"id": "dm"}
+    sql(service).return_value.fetchone.return_value = None
+    monkeypatch.setattr(workflow.time, "time", lambda: 100)
+    values = state(
+        pending={"DIP-2": "http://kaneo/task/2"},
+        outcomes={"DIP-1": "Closed", "DIP-3": "не удалось закрыть"},
+    )
+    service.publish(snapshot(values, stage="support"))
+
+    requester, support, approval = [
+        entry.args[0] for entry in service.driver.posts.create_post.call_args_list
+    ]
+    assert requester["channel_id"] == "channel"
+    assert requester["root_id"] == "root"
+    assert support["channel_id"] == "dm"
+    assert requester["message"] in support["message"]
+    assert "DIP-1" in requester["message"] and "Closed" in requester["message"]
+    assert "DIP-2" in approval["message"]
+
+    sql(service).return_value.fetchone.return_value = ("message",)
+    service.publish(snapshot(values, stage="support"))
+    assert service.driver.posts.create_post.call_count == 3
 
 
 def test_only_timely_human_replies_are_collected(service):

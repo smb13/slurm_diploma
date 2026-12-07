@@ -110,6 +110,17 @@ class MattermostWorkflow:
                 actor=state["requester"],
             )
             return
+        remaining_outcomes = {}
+        for number, status in state["outcomes"].items():
+            if status.casefold() != "closed":
+                remaining_outcomes[number] = status
+                continue
+            message = f"Задача **{number}** закрыта в Kaneo и переведена в статус **{status}**."
+            self.reply(state, f"closed-user-{number}", message)
+            self.post_once(
+                state, f"closed-support-{number}", self.support_direct_channel(),
+                f"{message} [Ветка Mattermost]({thread_url}).",
+            )
         if interrupt and interrupt["stage"] == "support":
             if time.time() >= state["deadline"]:
                 return
@@ -134,8 +145,8 @@ class MattermostWorkflow:
                 f"@support, нужна помощь. [Ветка Mattermost]({thread_url}).\n\n"
                 f"{reference}Сообщение пользователя:\n{state['message']}",
             )
-        if state["outcomes"]:
-            outcomes = "\n".join(f"- {number} — {status}" for number, status in state["outcomes"].items())
+        if remaining_outcomes:
+            outcomes = "\n".join(f"- {number} — {status}" for number, status in remaining_outcomes.items())
             self.reply(state, "outcome", f"Результат согласования\n\n{outcomes}")
         self.finish_request(state["request_id"])
 
